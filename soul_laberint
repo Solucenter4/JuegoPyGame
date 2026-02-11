@@ -1,0 +1,930 @@
+"""
+LABERINTO DE LAS ALMAS PERDIDAS - v2.0 POO
+==========================================
+JUEGO COMPLETO EN UN SOLO ARCHIVO
+"""
+import pygame
+import math
+import random
+from enum import Enum
+
+pygame.init()
+
+class GameState(Enum):
+    """Estados posibles del juego"""
+    MENU = "menu"
+    PLAYING = "playing"
+    PAUSED = "paused"
+    GAME_OVER = "game_over"
+    VICTORY = "victory"
+
+class Direction(Enum):
+    """Direcciones de movimiento"""
+    LEFT = "left"
+    RIGHT = "right"
+    UP = "up"
+    DOWN = "down"
+
+class EnemyType(Enum):
+    """Tipos de enemigos"""
+    PATROLLER = "Patrullero"
+    CHASER = "Perseguidor"
+    SHOOTER = "Disparador"
+    GUARD = "Guardia"
+
+# ============================
+# SISTEMA DE COMPONENTES
+# ============================
+class Component:
+    """Componente base para el sistema ECS-like"""
+    def __init__(self):
+        self.entity = None
+    
+    def update(self):
+        """Actualizar lógica del componente"""
+        pass
+
+class PhysicsComponent(Component):
+    """Componente de física: gravedad, velocidad, colisiones"""
+    def __init__(self, gravity=0.5, friction=0.85):
+        super().__init__()
+        self.gravity = gravity
+        self.friction = friction
+        self.velocity_x = 0
+        self.velocity_y = 0
+        self.max_speed = 5
+        self.on_ground = False
+        print("✓ PhysicsComponent creado")
+    
+    def update(self):
+        """Aplicar física cada frame"""
+        if self.entity:
+            # Gravedad
+            self.velocity_y += self.gravity
+            
+            # Limitar velocidad máxima
+            self.velocity_x = max(-self.max_speed, min(self.max_speed, self.velocity_x))
+            self.velocity_y = max(-self.max_speed * 2, min(self.max_speed * 2, self.velocity_y))
+            
+            # Fricción (solo en el suelo)
+            if self.on_ground:
+                self.velocity_x *= self.friction
+            
+            # Mover entidad
+            self.entity.rect.x += self.velocity_x
+            self.entity.rect.y += self.velocity_y
+
+class AnimationComponent(Component):
+    """Componente de animación: sprites, estados, transiciones"""
+    def __init__(self):
+        super().__init__()
+        self.current_state = "idle"
+        self.frame = 0
+        self.animation_speed = 0.1
+        self.flipped = False
+        print("✓ AnimationComponent creado")
+    
+    def update(self):
+        """Actualizar animación"""
+        self.frame += self.animation_speed
+        if self.frame >= 4:  # 4 frames por animación
+            self.frame = 0
+
+# ============================
+# SINGLETON GAME MANAGER
+# ============================
+class GameManager:
+    """Singleton que maneja el estado global del juego"""
+    _instance = None
+    
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+    
+    def __init__(self):
+        if not self._initialized:
+            self.state = GameState.MENU
+            self.score = 0
+            self.level = 1
+            self.player_lives = 3
+            self.collected_souls = 0
+            self.total_souls = 5
+            self.elapsed_time = 0
+            self._initialized = True
+            print("✓ GameManager (Singleton) inicializado")
+    
+    def reset(self):
+        """Reiniciar estado del juego"""
+        self.score = 0
+        self.level = 1
+        self.player_lives = 3
+        self.collected_souls = 0
+        self.elapsed_time = 0
+    
+    def start_game(self):
+        """Iniciar nuevo juego"""
+        self.state = GameState.PLAYING
+        print("✓ Juego iniciado")
+    
+    def update_time(self):
+        """Actualizar tiempo transcurrido"""
+        self.elapsed_time += 1/60  # Asume 60 FPS
+    
+    def collect_soul(self):
+        """Cuando se recolecta un alma"""
+        self.collected_souls += 1
+        self.score += 100
+        print(f"  Alma recolectada: {self.collected_souls}/{self.total_souls}")
+
+# ============================
+# ENTIDAD BASE DEL JUEGO
+# ============================
+class GameEntity(pygame.sprite.Sprite):
+    """Clase base para todas las entidades del juego"""
+    def __init__(self, x, y, width, height):
+        super().__init__()
+        self.rect = pygame.Rect(x, y, width, height)
+        self.image = pygame.Surface((width, height), pygame.SRCALPHA)
+        self.components = {}
+        print(f"✓ GameEntity creada en ({x}, {y})")
+    
+    def add_component(self, name, component):
+        """Añadir un componente a la entidad"""
+        component.entity = self
+        self.components[name] = component
+        print(f"  Componente '{name}' añadido")
+    
+    def get_component(self, name):
+        """Obtener un componente por nombre"""
+        return self.components.get(name)
+    
+    def update(self):
+        """Actualizar todos los componentes"""
+        for component in self.components.values():
+            component.update()
+    
+    def draw(self, screen):
+        """Dibujar la entidad en pantalla"""
+        screen.blit(self.image, self.rect)
+
+# ============================
+# JUGADOR (HERENCIA + COMPONENTES)
+# ============================
+class Player(GameEntity):
+    """Jugador principal con sistema de componentes"""
+    def __init__(self, x, y):
+        super().__init__(x, y, 30, 50)
+        
+        # COMPONENTES
+        self.physics = PhysicsComponent()
+        self.add_component("physics", self.physics)
+        
+        self.animation = AnimationComponent()
+        self.add_component("animation", self.animation)
+        
+        # ESTADO DEL JUGADOR
+        self.direction = Direction.RIGHT
+        self.has_torch = False
+        self.light_radius = 150
+        self.keys = 0
+        self.invincible = False
+        self.invincible_timer = 0
+        
+        # SPRITE
+        self.create_sprite()
+        print("✓ Jugador creado con sistema de componentes")
+    
+    def create_sprite(self):
+        """Crear sprite del jugador"""
+        # Cuerpo
+        self.image.fill((100, 200, 255))
+        pygame.draw.rect(self.image, (50, 150, 255), (5, 5, 20, 40))
+        
+        # Ojos
+        pygame.draw.circle(self.image, (255, 255, 255), (10, 15), 4)
+        pygame.draw.circle(self.image, (255, 255, 255), (20, 15), 4)
+        pygame.draw.circle(self.image, (0, 0, 0), (10, 15), 2)
+        pygame.draw.circle(self.image, (0, 0, 0), (20, 15), 2)
+        
+        # Sonrisa (usando math.pi del módulo math)
+        pygame.draw.arc(self.image, (0, 0, 0), 
+                       pygame.Rect(8, 25, 14, 10), 0, math.pi, 2)
+    
+    def update(self, keys, barriers):
+        """Actualizar jugador cada frame"""
+        # CONTROL DE MOVIMIENTO
+        if keys[pygame.K_LEFT]:
+            self.physics.velocity_x -= 0.5
+            self.direction = Direction.LEFT
+        if keys[pygame.K_RIGHT]:
+            self.physics.velocity_x += 0.5
+            self.direction = Direction.RIGHT
+        
+        # SALTO
+        if keys[pygame.K_UP] and self.physics.on_ground:
+            self.physics.velocity_y = -10
+            self.physics.on_ground = False
+        
+        # INVENCIBILIDAD
+        if self.invincible:
+            self.invincible_timer += 1
+            if self.invincible_timer > 60:  # 1 segundo
+                self.invincible = False
+                self.invincible_timer = 0
+        
+        # ACTUALIZAR COMPONENTES
+        super().update()
+        
+        # COLISIONES CON PLATAFORMAS
+        self.physics.on_ground = False
+        for barrier in barriers:
+            if self.rect.colliderect(barrier.rect):
+                # Colisión vertical
+                if abs(self.rect.bottom - barrier.rect.top) < 10 and self.physics.velocity_y > 0:
+                    self.rect.bottom = barrier.rect.top
+                    self.physics.velocity_y = 0
+                    self.physics.on_ground = True
+                
+                # Colisión lateral
+                elif abs(self.rect.right - barrier.rect.left) < 10 and self.physics.velocity_x > 0:
+                    self.rect.right = barrier.rect.left
+                    self.physics.velocity_x = 0
+                elif abs(self.rect.left - barrier.rect.right) < 10 and self.physics.velocity_x < 0:
+                    self.rect.left = barrier.rect.right
+                    self.physics.velocity_x = 0
+        
+        # LIMITES DE PANTALLA
+        self.rect.x = max(0, min(770, self.rect.x))
+        self.rect.y = max(0, min(570, self.rect.y))
+    
+    def take_damage(self):
+        """El jugador recibe daño"""
+        if not self.invincible:
+            game_manager = GameManager()
+            game_manager.player_lives -= 1
+            self.invincible = True
+            print(f"  ¡Daño recibido! Vidas: {game_manager.player_lives}")
+            return True
+        return False
+
+# ============================
+# PATRÓN STRATEGY PARA IA
+# ============================
+class AIStrategy:
+    """Interfaz Strategy para IA de enemigos"""
+    def update(self, enemy, player, barriers):
+        pass
+
+class PatrolStrategy(AIStrategy):
+    """Estrategia: Patrullaje entre dos puntos"""
+    def __init__(self, left_bound, right_bound):
+        self.left_bound = left_bound
+        self.right_bound = right_bound
+        self.direction = 1  # 1 = derecha, -1 = izquierda
+    
+    def update(self, enemy, player, barriers):
+        # Movimiento de patrullaje
+        enemy.rect.x += enemy.speed * self.direction
+        
+        # Cambiar dirección en límites
+        if enemy.rect.right >= self.right_bound:
+            self.direction = -1
+            enemy.image = enemy.original_image
+        elif enemy.rect.left <= self.left_bound:
+            self.direction = 1
+            enemy.image = pygame.transform.flip(enemy.original_image, True, False)
+
+class ChaseStrategy(AIStrategy):
+    """Estrategia: Perseguir al jugador"""
+    def update(self, enemy, player, barriers):
+        # Calcular dirección al jugador
+        dx = player.rect.centerx - enemy.rect.centerx
+        dy = player.rect.centery - enemy.rect.centery
+        distance = math.sqrt(dx*dx + dy*dy)
+        
+        # Perseguir si está en rango
+        if distance < enemy.detection_range and distance > 10:
+            # Moverse hacia el jugador
+            enemy.rect.x += (dx / distance) * enemy.speed
+            enemy.rect.y += (dy / distance) * enemy.speed * 0.5
+            
+            # Orientación
+            if dx > 0:
+                enemy.image = pygame.transform.flip(enemy.original_image, True, False)
+            else:
+                enemy.image = enemy.original_image
+
+# ============================
+# ENEMIGOS CON ESTRATEGIA IA
+# ============================
+class Enemy(GameEntity):
+    """Enemigo con IA basada en Strategy Pattern"""
+    def __init__(self, x, y, enemy_type, speed=2):
+        super().__init__(x, y, 40, 40)
+        
+        self.enemy_type = enemy_type
+        self.speed = speed
+        self.detection_range = 150
+        self.health = 1
+        
+        # Crear sprite según tipo
+        self.original_image = self.create_enemy_sprite(enemy_type)
+        self.image = self.original_image
+        
+        # Asignar estrategia de IA
+        self.ai_strategy = self.setup_ai()
+        
+        print(f"✓ {enemy_type.value} creado en ({x}, {y})")
+    
+    def create_enemy_sprite(self, enemy_type):
+        """Crear sprite visual para el enemigo"""
+        surf = pygame.Surface((40, 40), pygame.SRCALPHA)
+        
+        # Colores por tipo
+        colors = {
+            EnemyType.PATROLLER: (255, 100, 100),
+            EnemyType.CHASER: (255, 50, 50),
+            EnemyType.SHOOTER: (180, 80, 220),
+            EnemyType.GUARD: (100, 100, 100)
+        }
+        
+        color = colors.get(enemy_type, (255, 0, 0))
+        pygame.draw.rect(surf, color, (5, 5, 30, 30))
+        
+        # Detalles
+        pygame.draw.circle(surf, (0, 0, 0), (15, 15), 4)
+        pygame.draw.circle(surf, (0, 0, 0), (25, 15), 4)
+        
+        return surf
+    
+    def setup_ai(self):
+        """Configurar estrategia de IA según tipo"""
+        if self.enemy_type == EnemyType.PATROLLER:
+            return PatrolStrategy(self.rect.x - 100, self.rect.x + 100)
+        elif self.enemy_type == EnemyType.CHASER:
+            return ChaseStrategy()
+        elif self.enemy_type == EnemyType.SHOOTER:
+            # Similar a Patrol pero con disparos (simplificado)
+            return PatrolStrategy(self.rect.x - 100, self.rect.x + 100)
+        else:  # GUARD
+            return PatrolStrategy(self.rect.x - 50, self.rect.x + 50)
+    
+    def update(self, player, barriers):
+        """Actualizar enemigo con su estrategia IA"""
+        if self.ai_strategy:
+            self.ai_strategy.update(self, player, barriers)
+
+# ============================
+# OBJETOS INTERACTIVOS
+# ============================
+class Soul(GameEntity):
+    """Alma que el jugador debe recolectar"""
+    def __init__(self, x, y):
+        super().__init__(x, y, 20, 20)
+        self.create_sprite()
+        self.animation_offset = 0
+    
+    def create_sprite(self):
+        """Crear sprite brillante de alma"""
+        self.image = pygame.Surface((20, 20), pygame.SRCALPHA)
+        pygame.draw.circle(self.image, (200, 100, 255, 200), (10, 10), 8)
+        pygame.draw.circle(self.image, (255, 255, 255, 220), (10, 10), 5)
+    
+    def update(self):
+        """Animación flotante"""
+        self.animation_offset += 0.1
+        self.rect.y += math.sin(self.animation_offset) * 1
+    
+    def collect(self, player):
+        """Efecto al recolectar"""
+        game_manager = GameManager()
+        game_manager.collect_soul()
+        return True
+
+class Heart(GameEntity):
+    """Corazón que restaura vida"""
+    def __init__(self, x, y):
+        super().__init__(x, y, 20, 20)
+        self.create_sprite()
+        self.animation_offset = 0
+    
+    def create_sprite(self):
+        self.image = pygame.Surface((20, 20), pygame.SRCALPHA)
+        pygame.draw.circle(self.image, (255, 50, 50, 200), (7, 10), 6)
+        pygame.draw.circle(self.image, (255, 50, 50, 200), (13, 10), 6)
+        points = [(3, 10), (17, 10), (10, 18)]
+        pygame.draw.polygon(self.image, (255, 50, 50, 200), points)
+    
+    def update(self):
+        """Animación flotante"""
+        self.animation_offset += 0.1
+        self.rect.y += math.sin(self.animation_offset) * 1
+    
+    def collect(self, player):
+        """Efecto al recolectar"""
+        game_manager = GameManager()
+        if game_manager.player_lives < 3:
+            game_manager.player_lives += 1
+            print(f"  ¡Vida recuperada! Vidas: {game_manager.player_lives}")
+            return True
+        return False
+
+# ============================
+# SISTEMA DE NIVELES
+# ============================
+class Level:
+    """Representa un nivel completo del juego"""
+    def __init__(self, level_number):
+        self.level_number = level_number
+        self.barriers = pygame.sprite.Group()
+        self.enemies = pygame.sprite.Group()
+        self.collectibles = pygame.sprite.Group()
+        
+        self.player_start = (100, 400)
+        self.generate_level()
+        
+        print(f"✓ Nivel {level_number} generado")
+    
+    def generate_level(self):
+        """Generar contenido del nivel"""
+        # PLATAFORMAS BASE
+        platforms = [
+            (0, 500, 800, 100),  # Suelo
+            (200, 350, 200, 20),  # Plataforma 1
+            (450, 250, 200, 20),  # Plataforma 2
+            (100, 200, 150, 20),  # Plataforma 3
+        ]
+        
+        for x, y, w, h in platforms:
+            barrier = GameEntity(x, y, w, h)
+            barrier.image.fill((100, 100, 100))
+            self.barriers.add(barrier)
+        
+        # ENEMIGOS SEGÚN NIVEL
+        if self.level_number == 1:
+            self.enemies.add(Enemy(300, 300, EnemyType.PATROLLER, 2))
+        elif self.level_number == 2:
+            self.enemies.add(Enemy(300, 300, EnemyType.PATROLLER, 2))
+            self.enemies.add(Enemy(500, 200, EnemyType.CHASER, 2.5))
+        else:
+            self.enemies.add(Enemy(300, 300, EnemyType.PATROLLER, 2))
+            self.enemies.add(Enemy(500, 200, EnemyType.CHASER, 2.5))
+            self.enemies.add(Enemy(200, 150, EnemyType.GUARD, 1))
+        
+        # ALMAS
+        soul_positions = [
+            (250, 450), (400, 300), (550, 200),
+            (150, 150), (350, 100)
+        ]
+        
+        for x, y in soul_positions:
+            self.collectibles.add(Soul(x, y))
+        
+        # CORAZONES (vidas extra)
+        if self.level_number >= 2:
+            self.collectibles.add(Heart(700, 450))
+
+# ============================
+# JUEGO PRINCIPAL
+# ============================
+class Game:
+    """Clase principal del juego"""
+    def __init__(self):
+        # CONFIGURACIÓN DE PANTALLA
+        self.SCREEN_WIDTH = 800
+        self.SCREEN_HEIGHT = 600
+        self.screen = pygame.display.set_mode((self.SCREEN_WIDTH, self.SCREEN_HEIGHT))
+        pygame.display.set_caption("Laberinto de las Almas Perdidas - POO v2.0")
+        
+        # RELOJ Y FPS
+        self.clock = pygame.time.Clock()
+        self.FPS = 60
+        
+        # FUENTES
+        self.font = pygame.font.SysFont("Arial", 24)
+        self.big_font = pygame.font.SysFont("Arial", 48)
+        self.small_font = pygame.font.SysFont("Arial", 18)
+        
+        # GAME MANAGER
+        self.game_manager = GameManager()
+        
+        # FONDO
+        self.background = self.create_background()
+        
+        # ESTADO DEL JUEGO
+        self.current_level = None
+        self.player = None
+        
+        print("\n" + "="*60)
+        print("JUEGO INICIALIZADO CON ÉXITO")
+        print("="*60 + "\n")
+    
+    def create_background(self):
+        """Crear fondo procedural"""
+        bg = pygame.Surface((self.SCREEN_WIDTH, self.SCREEN_HEIGHT))
+        # Gradiente azul oscuro
+        for y in range(self.SCREEN_HEIGHT):
+            color = (20, 20, 30 + y//20)
+            pygame.draw.line(bg, color, (0, y), (self.SCREEN_WIDTH, y))
+        
+        # Estrellas
+        for _ in range(50):
+            x = random.randint(0, self.SCREEN_WIDTH)
+            y = random.randint(0, self.SCREEN_HEIGHT)
+            size = random.randint(1, 2)
+            brightness = random.randint(150, 250)
+            pygame.draw.circle(bg, (brightness, brightness, brightness), (x, y), size)
+        
+        return bg
+    
+    def start_game(self):
+        """Iniciar nuevo juego"""
+        print("\n--- INICIANDO NUEVO JUEGO ---")
+        self.game_manager.reset()
+        self.game_manager.start_game()
+        self.load_level(1)
+    
+    def load_level(self, level_num):
+        """Cargar un nivel específico"""
+        print(f"\nCargando Nivel {level_num}...")
+        self.current_level = Level(level_num)
+        self.player = Player(*self.current_level.player_start)
+        self.game_manager.level = level_num
+        self.game_manager.collected_souls = 0
+        self.game_manager.total_souls = 5
+    
+    def run(self):
+        """Bucle principal del juego"""
+        running = True
+        
+        # Mostrar menú inicial
+        self.show_menu()
+        
+        while running:
+            # 1. MANEJAR EVENTOS
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE:
+                        running = False
+                    elif event.key == pygame.K_SPACE:
+                        if self.game_manager.state == GameState.PLAYING:
+                            self.game_manager.state = GameState.PAUSED
+                            print("Juego pausado")
+                        elif self.game_manager.state == GameState.PAUSED:
+                            self.game_manager.state = GameState.PLAYING
+                            print("Juego reanudado")
+            
+            # 2. EJECUTAR LÓGICA SEGÚN ESTADO
+            if self.game_manager.state == GameState.PLAYING:
+                self.update_game()
+                self.draw_game()
+            elif self.game_manager.state == GameState.PAUSED:
+                self.draw_game()  # Dibujar juego congelado
+                self.draw_pause_screen()
+            elif self.game_manager.state == GameState.GAME_OVER:
+                self.draw_game_over_screen()
+                # Esperar a que el jugador presione R para reiniciar
+                keys = pygame.key.get_pressed()
+                if keys[pygame.K_r]:
+                    self.start_game()
+            elif self.game_manager.state == GameState.VICTORY:
+                self.draw_victory_screen()
+                # Avanzar al siguiente nivel con ESPACIO
+                keys = pygame.key.get_pressed()
+                if keys[pygame.K_SPACE] and self.game_manager.level < 3:
+                    self.game_manager.level += 1
+                    self.load_level(self.game_manager.level)
+                    self.game_manager.state = GameState.PLAYING
+            
+            # 3. ACTUALIZAR PANTALLA
+            pygame.display.flip()
+            self.clock.tick(self.FPS)
+        
+        pygame.quit()
+    
+    def update_game(self):
+        """Actualizar lógica del juego"""
+        # ACTUALIZAR TIEMPO
+        self.game_manager.update_time()
+        
+        # OBTENER TECLAS PRESIONADAS
+        keys = pygame.key.get_pressed()
+        
+        # ACTUALIZAR JUGADOR
+        if self.player:
+            self.player.update(keys, self.current_level.barriers)
+        
+        # ACTUALIZAR ENEMIGOS
+        for enemy in self.current_level.enemies:
+            enemy.update(self.player, self.current_level.barriers)
+        
+        # ACTUALIZAR COLECCIONABLES
+        for collectible in self.current_level.collectibles:
+            collectible.update()
+        
+        # VERIFICAR COLISIONES
+        self.check_collisions()
+        
+        # VERIFICAR CONDICIONES DE VICTORIA
+        if self.game_manager.collected_souls >= self.game_manager.total_souls:
+            if self.game_manager.level < 3:
+                self.game_manager.state = GameState.VICTORY
+                print(f"¡Nivel {self.game_manager.level} completado!")
+            else:
+                print("¡Juego completado!")
+                self.game_manager.state = GameState.VICTORY
+        
+        # VERIFICAR GAME OVER
+        if self.game_manager.player_lives <= 0:
+            self.game_manager.state = GameState.GAME_OVER
+    
+    def check_collisions(self):
+        """Verificar todas las colisiones"""
+        # JUGADOR vs COLECCIONABLES
+        collected = pygame.sprite.spritecollide(self.player, 
+                                               self.current_level.collectibles, 
+                                               False)
+        for item in collected:
+            if hasattr(item, 'collect'):
+                if item.collect(self.player):
+                    item.kill()
+        
+        # JUGADOR vs ENEMIGOS
+        enemies_hit = pygame.sprite.spritecollide(self.player,
+                                                 self.current_level.enemies,
+                                                 False)
+        for enemy in enemies_hit:
+            if self.player.take_damage():
+                if self.game_manager.player_lives <= 0:
+                    self.game_manager.state = GameState.GAME_OVER
+    
+    def draw_game(self):
+        """Dibujar todo el juego"""
+        # FONDO
+        self.screen.blit(self.background, (0, 0))
+        
+        # BARRERAS
+        for barrier in self.current_level.barriers:
+            barrier.draw(self.screen)
+        
+        # COLECCIONABLES
+        for collectible in self.current_level.collectibles:
+            collectible.draw(self.screen)
+        
+        # ENEMIGOS
+        for enemy in self.current_level.enemies:
+            enemy.draw(self.screen)
+        
+        # JUGADOR (con efecto de invencibilidad)
+        if not self.player.invincible or (self.player.invincible_timer % 4 < 2):
+            self.player.draw(self.screen)
+        
+        # HUD
+        self.draw_hud()
+    
+    def draw_hud(self):
+        """Dibujar interfaz de usuario"""
+        # PANEL SUPERIOR SEMITRANSPARENTE
+        hud_bg = pygame.Surface((self.SCREEN_WIDTH, 40), pygame.SRCALPHA)
+        hud_bg.fill((0, 0, 0, 180))
+        self.screen.blit(hud_bg, (0, 0))
+        
+        # VIDAS
+        for i in range(3):
+            x = 20 + i * 30
+            y = 20
+            color = (255, 50, 50) if i < self.game_manager.player_lives else (50, 50, 50)
+            pygame.draw.circle(self.screen, color, (x, y), 10)
+            if i < self.game_manager.player_lives:
+                pygame.draw.circle(self.screen, (255, 150, 150), (x, y), 6)
+        
+        # PUNTUACIÓN
+        score_text = self.font.render(f"Puntos: {self.game_manager.score}", 
+                                     True, (255, 255, 255))
+        self.screen.blit(score_text, (200, 10))
+        
+        # ALMAS
+        souls_text = self.font.render(
+            f"Almas: {self.game_manager.collected_souls}/{self.game_manager.total_souls}", 
+            True, (200, 100, 255)
+        )
+        self.screen.blit(souls_text, (400, 10))
+        
+        # NIVEL
+        level_text = self.font.render(f"Nivel: {self.game_manager.level}", 
+                                     True, (255, 255, 100))
+        self.screen.blit(level_text, (600, 10))
+    
+    def draw_pause_screen(self):
+        """Dibujar pantalla de pausa"""
+        # SUPERPOSICIÓN SEMITRANSPARENTE
+        overlay = pygame.Surface((self.SCREEN_WIDTH, self.SCREEN_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+        
+        # TEXTO DE PAUSA
+        pause_text = self.big_font.render("PAUSA", True, (255, 255, 100))
+        instructions = self.font.render("Presiona ESPACIO para continuar", 
+                                       True, (200, 200, 255))
+        
+        self.screen.blit(pause_text, 
+                        (self.SCREEN_WIDTH//2 - pause_text.get_width()//2, 250))
+        self.screen.blit(instructions, 
+                        (self.SCREEN_WIDTH//2 - instructions.get_width()//2, 320))
+    
+    def draw_game_over_screen(self):
+        """Dibujar pantalla de Game Over"""
+        self.screen.fill((40, 0, 0))
+        
+        # TEXTO
+        game_over = self.big_font.render("GAME OVER", True, (255, 50, 50))
+        score_text = self.font.render(f"Puntuación final: {self.game_manager.score}", 
+                                     True, (255, 255, 255))
+        level_text = self.font.render(f"Nivel alcanzado: {self.game_manager.level}", 
+                                     True, (255, 255, 150))
+        restart_text = self.font.render("Presiona R para reiniciar", 
+                                       True, (200, 200, 200))
+        
+        # DIBUJAR
+        texts = [
+            (game_over, 200),
+            (score_text, 280),
+            (level_text, 320),
+            (restart_text, 400)
+        ]
+        
+        for text_surf, y in texts:
+            self.screen.blit(text_surf, 
+                           (self.SCREEN_WIDTH//2 - text_surf.get_width()//2, y))
+    
+    def draw_victory_screen(self):
+        """Dibujar pantalla de Victoria"""
+        self.screen.fill((0, 30, 0))
+        
+        # TEXTO
+        victory = self.big_font.render("¡VICTORIA!", True, (100, 255, 100))
+        
+        if self.game_manager.level < 3:
+            next_text = self.font.render("Presiona ESPACIO para siguiente nivel", 
+                                        True, (200, 255, 200))
+        else:
+            next_text = self.font.render("¡Juego completado! Presiona ESC para salir", 
+                                        True, (255, 255, 100))
+        
+        # DIBUJAR
+        self.screen.blit(victory, 
+                        (self.SCREEN_WIDTH//2 - victory.get_width()//2, 200))
+        self.screen.blit(next_text, 
+                        (self.SCREEN_WIDTH//2 - next_text.get_width()//2, 300))
+    
+    def show_menu(self):
+        """Mostrar menú principal"""
+        print("\n" + "="*60)
+        print("MENÚ PRINCIPAL")
+        print("="*60)
+        
+        menu_running = True
+        selected_option = 0
+        
+        while menu_running:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    return
+                
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_UP:
+                        selected_option = (selected_option - 1) % 3
+                    elif event.key == pygame.K_DOWN:
+                        selected_option = (selected_option + 1) % 3
+                    elif event.key == pygame.K_RETURN or event.key == pygame.K_SPACE:
+                        if selected_option == 0:  # Jugar
+                            print("✓ Iniciando juego...")
+                            self.start_game()
+                            self.game_manager.state = GameState.PLAYING
+                            menu_running = False
+                        elif selected_option == 1:  # Instrucciones
+                            self.show_instructions()
+                        elif selected_option == 2:  # Salir
+                            pygame.quit()
+                            return
+            
+            # DIBUJAR MENÚ
+            self.screen.blit(self.background, (0, 0))
+            
+            # TÍTULO
+            title = self.big_font.render("LABERINTO DE LAS ALMAS", True, (255, 255, 100))
+            subtitle = self.font.render("PERDIDAS", True, (200, 100, 255))
+            
+            self.screen.blit(title, (self.SCREEN_WIDTH//2 - title.get_width()//2, 80))
+            self.screen.blit(subtitle, (self.SCREEN_WIDTH//2 - subtitle.get_width()//2, 130))
+            
+            # OPCIONES
+            options = [
+                ("▶ JUGAR", (100, 255, 100) if selected_option == 0 else (200, 200, 200)),
+                ("ℹ INSTRUCCIONES", (100, 200, 255) if selected_option == 1 else (200, 200, 200)),
+                ("✖ SALIR", (255, 100, 100) if selected_option == 2 else (200, 200, 200))
+            ]
+            
+            for i, (text, color) in enumerate(options):
+                text_surf = self.font.render(text, True, color)
+                y = 220 + i * 60
+                self.screen.blit(text_surf, (self.SCREEN_WIDTH//2 - text_surf.get_width()//2, y))
+                
+                # INDICADOR DE SELECCIÓN
+                if i == selected_option:
+                    pygame.draw.polygon(self.screen, color, 
+                                       [(self.SCREEN_WIDTH//2 - 50, y + 15),
+                                        (self.SCREEN_WIDTH//2 - 30, y + 10),
+                                        (self.SCREEN_WIDTH//2 - 30, y + 20)])
+            
+            # CONTROLES
+            controls = self.small_font.render("↑ ↓: Navegar   ENTER/ESPACIO: Seleccionar", 
+                                            True, (150, 150, 150))
+            self.screen.blit(controls, (self.SCREEN_WIDTH//2 - controls.get_width()//2, 450))
+            
+            pygame.display.flip()
+            self.clock.tick(self.FPS)
+    
+    def show_instructions(self):
+        """Mostrar pantalla de instrucciones"""
+        print("\nMostrando instrucciones...")
+        
+        showing = True
+        while showing:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    return
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_ESCAPE or event.key == pygame.K_SPACE:
+                        showing = False
+            
+            # DIBUJAR
+            self.screen.blit(self.background, (0, 0))
+            
+            title = self.big_font.render("INSTRUCCIONES", True, (100, 200, 255))
+            self.screen.blit(title, (self.SCREEN_WIDTH//2 - title.get_width()//2, 30))
+            
+            # TEXTO DE INSTRUCCIONES
+            instructions = [
+                "CONTROLES:",
+                "  ↑ ↓ ← → : Moverse",
+                "  ESPACIO : Pausar/Reanudar",
+                "  ESC     : Salir del juego",
+                "  R       : Reiniciar (Game Over)",
+                "",
+                "OBJETIVO:",
+                "  Recolecta las 5 ALMAS para completar cada nivel.",
+                "  Cada alma da 100 puntos.",
+                "",
+                "ITEMS:",
+                "  ● ALMA (morada) : +100 puntos, necesaria para progresar",
+                "  ● CORAZÓN (rojo) : +1 vida (máximo 3)",
+                "",
+                "ENEMIGOS:",
+                "  ● PATRULLERO (rojo claro): Patrulla un área definida",
+                "  ● PERSEGUIDOR (rojo fuerte): Te sigue activamente",
+                "  ● GUARDIA (gris): Alta detección, poca movilidad",
+                "",
+                "Presiona ESPACIO para volver al menú"
+            ]
+            
+            for i, line in enumerate(instructions):
+                color = (255, 255, 200) if ":" in line and line.endswith(":") else (200, 200, 200)
+                line_surf = self.small_font.render(line, True, color)
+                self.screen.blit(line_surf, (50, 100 + i * 25))
+            
+            pygame.display.flip()
+            self.clock.tick(self.FPS)
+
+# ============================
+# PUNTO DE ENTRADA
+# ============================
+if __name__ == "__main__":
+    print("\n" + "="*60)
+    print("INICIANDO LABERINTO DE LAS ALMAS PERDIDAS")
+    print("Desarrollado con POO Avanzada")
+    print("Sistema de Componentes + Patrón Strategy")
+    print("="*60)
+    
+    try:
+        # Crear y ejecutar el juego
+        juego = Game()
+        juego.run()
+        
+    except Exception as e:
+        print(f"\n✗ ERROR: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    finally:
+        print("\n" + "="*60)
+        print("JUEGO FINALIZADO")
+        print("="*60)
+        input("\nPresiona Enter para salir...")
